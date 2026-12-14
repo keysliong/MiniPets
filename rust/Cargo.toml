@@ -1,0 +1,19 @@
+[package]
+name = "minipets_gfx"
+version = "0.1.0"
+edition = "2021"
+description = "MiniPets: быстрые пиксельные операции (вывод спрайта с поворотом, ресайз, премультипликация)"
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.dev]
+panic = "abort"

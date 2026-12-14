@@ -1,0 +1,18 @@
+# сборка и мусор
+mini_pet.exe
+mini_pet_old.exe
+pet_res.o
+build_err.txt
+build_warn.txt
+
+# локальные данные программы (пишутся при запуске рядом с exe)
+pet.ini
+words*.txt
+dialogs*.txt
+
+# не используется в новых сборках
+cookie.png
+old/
+
+# rust
+rust/target/

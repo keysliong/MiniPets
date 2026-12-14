@@ -1,0 +1,11 @@
+#include <windows.h>
+
+1 ICON "app.ico"
+1 24 "pet.manifest"
+BUNNY RCDATA "bunny.png"
+CK1 RCDATA "ck1.png"
+CK2 RCDATA "ck2.png"
+CK3 RCDATA "ck3.png"
+CK4 RCDATA "ck4.png"
+CK5 RCDATA "ck5.png"
+CK6 RCDATA "ck6.png"
