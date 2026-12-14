@@ -2,6 +2,8 @@
 
 <img src="docs/icon.png" width="96" align="right">
 
+[⬇️ Скачать mini_pet.exe](https://github.com/keysliong/MiniPets/releases/latest/download/mini_pet.exe) · [🌐 Страница проекта](https://keysliong.github.io/minipets/) · [👤 Все проекты](https://keysliong.github.io/)
+
 Питомцы прыгают по панели задач, болтают друг с другом и говорят случайные словечки.
 По умолчанию это **котозаяц**, но любого можно заменить своим фото.
 
@@ -12,9 +14,8 @@
 
 ## Быстрый старт
 
-1. Скачай/распакуй папку проекта.
-2. Дважды кликни **`build.bat`** (нужен gcc из MinGW-w64 в PATH).
-3. Запусти **`mini_pet.exe`**.
+1. [Скачай `mini_pet.exe`](https://github.com/keysliong/MiniPets/releases/latest/download/mini_pet.exe) (2 МБ, ничего ставить не нужно) — либо собери сам: дважды кликни **`build.bat`** (нужен gcc из MinGW-w64 в PATH).
+2. Запусти **`mini_pet.exe`**.
 
 Сначала появится котозаяц (он вшит в программу, файл не нужен). Поставить своё фото:
 
