@@ -5870,6 +5870,59 @@ static void enable_dpi_awareness(void)
 /*  Отладка: сохранение премультиплицированной поверхности в BMP       */
 /* ------------------------------------------------------------------ */
 
+/* WIC-энкодер PNG: поверхность премультиплицирована — в PNG пишем прямой альфа */
+static int save_bmp(const wchar_t *path, const uint32_t *px, int w, int h);
+static int preview_save(const wchar_t *path, const uint32_t *px, int w, int h);
+static int save_png(const wchar_t *path, const uint32_t *pm, int w, int h)
+{
+    IWICImagingFactory *fac = NULL;
+    IWICStream *st = NULL;
+    IWICBitmapEncoder *enc = NULL;
+    IWICBitmapFrameEncode *frm = NULL;
+    GUID fmt = GUID_WICPixelFormat32bppBGRA;
+    uint32_t *px = (uint32_t *)malloc((size_t)w * h * 4);
+    int ok = 0;
+    if (!px) return 0;
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        uint32_t p = pm[i];
+        uint32_t a = p >> 24;
+        if (!a) { px[i] = 0; continue; }
+        if (a == 255) { px[i] = p; continue; }
+        uint32_t r = (((p >> 16) & 255) * 255 / a) + 0.5;
+        uint32_t g = (((p >> 8) & 255) * 255 / a) + 0.5;
+        uint32_t b = ((p & 255) * 255 / a) + 0.5;
+        px[i] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+    if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IWICImagingFactory, (void **)&fac)) || !fac) { free(px); return 0; }
+    if (SUCCEEDED(fac->lpVtbl->CreateStream(fac, &st)) && st &&
+        SUCCEEDED(st->lpVtbl->InitializeFromFilename(st, path, GENERIC_WRITE)) &&
+        SUCCEEDED(fac->lpVtbl->CreateEncoder(fac, &GUID_ContainerFormatPng, NULL, &enc)) &&
+        SUCCEEDED(enc->lpVtbl->Initialize(enc, (IStream *)st, WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(enc->lpVtbl->CreateNewFrame(enc, &frm, NULL)) &&
+        SUCCEEDED(frm->lpVtbl->Initialize(frm, NULL)) &&
+        SUCCEEDED(frm->lpVtbl->SetSize(frm, (UINT)w, (UINT)h)) &&
+        SUCCEEDED(frm->lpVtbl->SetPixelFormat(frm, &fmt)) &&
+        SUCCEEDED(frm->lpVtbl->WritePixels(frm, (UINT)h, (UINT)w * 4, (UINT)w * h * 4, (BYTE *)px)) &&
+        SUCCEEDED(frm->lpVtbl->Commit(frm)) &&
+        SUCCEEDED(enc->lpVtbl->Commit(enc)))
+        ok = 1;
+    if (frm) frm->lpVtbl->Release(frm);
+    if (enc) enc->lpVtbl->Release(enc);
+    if (st) st->lpVtbl->Release(st);
+    if (fac) fac->lpVtbl->Release(fac);
+    free(px);
+    return ok;
+}
+
+/* .png — прозрачный PNG; иначе BMP с серой подложкой (старое поведение) */
+static int preview_save(const wchar_t *path, const uint32_t *px, int w, int h)
+{
+    size_t n = wcslen(path);
+    if (n > 4 && !_wcsicmp(path + n - 4, L".png")) return save_png(path, px, w, h);
+    return save_bmp(path, px, w, h);
+}
+
 static int save_bmp(const wchar_t *path, const uint32_t *px, int w, int h)
 {
     if (!px || w < 1 || h < 1) return 0;
@@ -6032,7 +6085,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmdLine, int nShow)
         bubble_draw_text(g_petSurf.bits, W, H, (int)floor(cx0 - g_bubPivX + g_bubTextX + 0.5),
                          (int)floor(tipY - g_bubPivY + g_bubTextY + 0.5), 1.0);
         blit_pm(g_petSurf.bits, W, H, &g_spritePM, g_spritePM.w * 0.5, g_spritePM.h * 0.5, cx0, cy0, 0, 1, 1, 256);
-        int ok = save_bmp(previewPath, g_petSurf.bits, W, H);
+        int ok = preview_save(previewPath, g_petSurf.bits, W, H);
         for (int i = 0; i < g_petN; i++) pet_free(g_pets[i]);
         CoUninitialize();
         return ok ? 0 : 1;
