@@ -74,6 +74,8 @@
 #define IDM_FEED4      114
 #define IDM_FEED5      115
 #define IDM_FEED6      116
+#define IDM_REMIND     117
+#define IDM_BALL       118
 
 #define WM_APP_CMD     (WM_APP + 1)
 
@@ -159,6 +161,7 @@ static HWND      g_host;           /* скрытое окно-хозяин: об
 static int       g_autostart = 0;
 static int       g_talkOn = 1;     /* питомцы болтают друг с другом */
 static int       g_hats = 1;       /* праздничные шапки */
+static int       g_sleepOn = 1;    /* ночью питомцы спят */
 static int       g_fsHide = 1;     /* прятаться, когда окно на весь экран (F11, игры) */
 static int       g_noSave = 0;     /* тестовый режим: ничего не пишем в ini */
 
@@ -805,6 +808,8 @@ typedef struct PetInst {
     double hunger;       /* 0 — сыт, 1 — очень голоден */
     double curX, curY, scareAt; /* курсор в прошлом кадре, когда пугался */
     int patting;         /* гладят: питомец жмурится и мурлычет */
+    int sleeping;        /* спит (ночь) */
+    double wakeUntil;    /* разбудили кликом — не засыпает до этого времени */
     double patStart, patEnd, patAt, heartsAt, eatUntil;
     HFONT bFont;
     int bFontPx, bFontVer;
@@ -1650,6 +1655,7 @@ static int app_load(void)
     g_talkOn = GetPrivateProfileIntW(L"app", L"talk", 1, g_iniPath) ? 1 : 0;
     g_fsHide = GetPrivateProfileIntW(L"app", L"hideFullscreen", 1, g_iniPath) ? 1 : 0;
     g_hats = GetPrivateProfileIntW(L"app", L"hats", 1, g_iniPath) ? 1 : 0;
+    g_sleepOn = GetPrivateProfileIntW(L"app", L"sleep", 1, g_iniPath) ? 1 : 0;
     g_fontWant[0] = 0;
     GetPrivateProfileStringW(L"app", L"font", L"", g_fontWant, LF_FACESIZE, g_iniPath);
     wchar_t lc[8] = L"";
@@ -1667,6 +1673,7 @@ static void app_save(void)
     ini_set_int(L"app", L"talk", g_talkOn);
     ini_set_int(L"app", L"hideFullscreen", g_fsHide);
     ini_set_int(L"app", L"hats", g_hats);
+    ini_set_int(L"app", L"sleep", g_sleepOn);
     WritePrivateProfileStringW(L"app", L"font", g_fontName, g_iniPath);
     WritePrivateProfileStringW(L"app", L"lang", kLang[g_lang].code, g_iniPath);
 }
@@ -2150,8 +2157,20 @@ static int hat_kind(void)
     return 0;
 }
 
+/* 0 — день, 1 — поздний вечер (зевает), 2 — ночь (спит) */
+static int night_state(void)
+{
+    if (!g_sleepOn) return 0;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    if (st.wHour >= 23 || st.wHour < 7) return 2;
+    return st.wHour == 22 ? 1 : 0;
+}
+
 static void phrase_random(void)
 {
+    if (P->sleeping) { phrase_show(T(S_PH_ZZZ)); phrase_next_timer(); return; }
+    if (night_state() == 1 && frand() < 0.3) { phrase_show(T(S_PH_YAWN)); phrase_next_timer(); return; }
     words_reload_if_changed();
     const LangPack *L = &kLang[g_lang];
     int pi = persona();
@@ -2399,6 +2418,12 @@ static void pet_launch(void)
 
 static void pet_jump(void)
 {
+    if (P->sleeping) {
+        P->sleeping = 0;
+        P->wakeUntil = g_now + 300;          /* разбудили — 5 минут не спит */
+        phrase_show(T(S_PH_WOKE));
+        phrase_next_timer();
+    }
     if (!g_pet.onGround) return;
     g_pet.crouch = 0.11;
 }
@@ -2459,12 +2484,12 @@ static void ground_step(double dt)
         }
     } else {
         g_pet.modeTimer -= dt;
-        if (g_pet.modeTimer <= 0 && g_pet.stun <= 0 && !g_pet.talk && !P->patting && P->eatUntil <= g_now)
+        if (g_pet.modeTimer <= 0 && g_pet.stun <= 0 && !g_pet.talk && !P->patting && P->eatUntil <= g_now && !P->sleeping)
             pet_choose_behavior();
     }
 
     double target = (g_pet.mode == MODE_WALK && g_pet.crouch <= 0 && g_pet.stun <= 0 && !g_pet.talk &&
-                     !P->patting && P->eatUntil <= g_now) ? g_pet.dir * cfgV : 0.0;
+                     !P->patting && P->eatUntil <= g_now && !P->sleeping) ? g_pet.dir * cfgV : 0.0;
     double acc = fabs(g_pet.vx) > cfgV + 5 ? 1400.0 : (target != 0 ? 420.0 : 700.0);
     double dv = target - g_pet.vx;
     double maxd = acc * dt;
@@ -2522,6 +2547,7 @@ static void ground_step(double dt)
 
     double sqT = 1.0;
     if (g_pet.mode == MODE_IDLE && speed < 5) sqT = 1.0 + 0.015 * sin(g_now * 2.6);
+    if (P->sleeping) sqT = 0.90 + 0.03 * sin(g_now * 1.7);           /* спит: медленно дышит */
     if (P->patting) sqT = 0.93 + 0.025 * sin(g_now * 11.0);          /* жмурится от удовольствия */
     if (P->eatUntil > g_now) sqT = 0.86 + 0.05 * sin(g_now * 17.0);  /* хрустит печенькой */
     if (g_pet.crouch <= 0) spring_sq(sqT, dt);
@@ -3512,6 +3538,7 @@ static const CheckSpec kChecks[] = {
     { S_CK_TALK,      S_CK_TALK_H,     2, 0 },
     { S_CK_FSHIDE,    S_CK_FSHIDE_H,   3, 0 },
     { S_CK_HATS,      S_CK_HATS_H,     4, 0 },
+    { S_CK_SLEEP,     S_CK_SLEEP_H,    5, 0 },
 };
 
 static int *check_val(int i)
@@ -3520,6 +3547,7 @@ static int *check_val(int i)
     if (kChecks[i].kind == 2) return &g_talkOn;
     if (kChecks[i].kind == 3) return &g_fsHide;
     if (kChecks[i].kind == 4) return &g_hats;
+    if (kChecks[i].kind == 5) return &g_sleepOn;
     return (int *)((char *)&g_cfg + kChecks[i].off);
 }
 
@@ -3759,9 +3787,14 @@ static int ui_layout_tab(int tab, int lx, int rx, int colW, int top)
         ui_choice_row(lx, ry, colW, CH_LANG);
     }
     y += hS + gap;
-    int hY = hdr + S(ROW_TOGGLE) + S(ROW_TOGGLE_H) * 2 + bpad;
+    int hY = hdr + S(ROW_TOGGLE) + S(ROW_TOGGLE_H) * 3 + bpad;
     ui_card(lx, y, colW, hY, T(S_CARD_SYSTEM));
-    ui_toggle_row(lx, ui_toggle_row(lx, ui_toggle_row(lx, y + hdr, colW, 3), colW, 6), colW, 7);
+    {
+        int ry = ui_toggle_row(lx, y + hdr, colW, 3);
+        ry = ui_toggle_row(lx, ry, colW, 6);
+        ry = ui_toggle_row(lx, ry, colW, 7);
+        ui_toggle_row(lx, ry, colW, 8);
+    }
     int leftB = y + hY;
 
     y = top;
@@ -4308,7 +4341,7 @@ static void ui_toggle(Widget *w)
     int *v = check_val(w->idx);
     *v = !*v;
     if (v == &g_autostart) autostart_set(g_autostart);
-    else if (v == &g_fsHide) app_save();
+    else if (v == &g_fsHide || v == &g_sleepOn) app_save();
     else if (v == &g_hats) {
         app_save();
         for (int i = 0; i < g_petN; i++) g_pets[i]->scaledH = -1;
@@ -4785,10 +4818,10 @@ static void settings_open(int tab)
 
 typedef struct { int id; wchar_t icon; const wchar_t *text; int danger; int sep; RECT r; } MenuItem;
 
-static MenuItem  g_mi[12];
+static MenuItem  g_mi[16];
 static int       g_miN = 0;
 static int       g_mHover = -1, g_mPress = -1;
-static double    g_mHov[12];
+static double    g_mHov[16];
 static PetInst  *g_menuPet;
 static double    g_mOpenT = 0, g_mCloseT = -1, g_mLastT = 0;
 static int       g_mX, g_mY, g_mW, g_mH, g_mSH, g_mUp, g_mPW, g_mPH;
@@ -4987,10 +5020,12 @@ static void menu_open(int cx, int cy)
 #define MI(ID, IC, TX, DG, SP) do { MenuItem *m_ = &g_mi[g_miN++]; m_->id = ID; m_->icon = IC; m_->text = TX; m_->danger = DG; m_->sep = SP; } while (0)
     MI(IDM_SAY,      0xE8BD, T(S_MI_SAY), 0, 0);
     MI(IDM_FEED,     0xEB51, T(S_MI_FEED), 0, 0);
+    MI(IDM_BALL,     0xE7FC, T(S_MI_BALL), 0, 0);
     MI(IDM_NEWPET,   0xE710, T(S_MI_NEWPET), 0, 0);
     MI(IDM_MYPETS,   0xE716, T(S_MI_MYPETS), 0, 0);
     MI(IDM_PHOTO,    0xE8B9, T(S_MI_PHOTO), 0, 0);
     MI(IDM_WORDS,    0xE70F, T(S_MI_WORDS), 0, 0);
+    MI(IDM_REMIND,   0xE823, T(S_MI_REMIND), 0, 0);
     MI(IDM_SETTINGS, 0xE713, T(S_MI_SETTINGS), 0, 0);
     MI(IDM_PAUSE,    g_pet.paused ? 0xE768 : 0xE769, g_pet.paused ? T(S_MI_RESUME) : T(S_MI_PAUSE), 0, 1);
     if (g_petN > 1) MI(IDM_REMOVE, 0xE74D, T(S_MI_REMOVE), 1, 1);
@@ -5098,7 +5133,7 @@ static double g_talkNext = 10.0;
 
 static int pet_busy(const PetInst *p)
 {
-    return !p->pet.onGround || p->pet.dragging || p->pet.paused || p->pet.crouch > 0 || p->pet.stun > 0;
+    return p->sleeping || !p->pet.onGround || p->pet.dragging || p->pet.paused || p->pet.crouch > 0 || p->pet.stun > 0;
 }
 
 static void talk_stop(void)
@@ -5344,6 +5379,245 @@ static void pets_collide(double dt)
         }
 }
 
+/* ------------------------------------------------------------------ */
+/*  Напоминания: reminders.txt рядом с exe                              */
+/*    ЧЧ:ММ текст — каждый день,  *N текст — каждые N минут              */
+/* ------------------------------------------------------------------ */
+
+typedef struct { int daily, hh, mm, every, lastDay; double nextAt; wchar_t text[200]; } Reminder;
+static Reminder g_rem[32];
+static int      g_remN = 0;
+static wchar_t  g_remPath[MAX_PATH];
+static FILETIME g_remTime;
+static int      g_remLoaded = 0;
+static double   g_remCheckAt = 0;
+
+static void remind_write_defaults(void)
+{
+    FILE *f = NULL;
+    if (_wfopen_s(&f, g_remPath, L"wb") != 0 || !f) return;
+    char utf8[2048];
+    int n = WideCharToMultiByte(CP_UTF8, 0, T(S_REMIND_DEFAULT), -1, utf8, sizeof(utf8), NULL, NULL);
+    fwrite("\xEF\xBB\xBF", 1, 3, f);
+    if (n > 1) fwrite(utf8, 1, (size_t)(n - 1), f);
+    fclose(f);
+}
+
+static void remind_load(void)
+{
+    g_remN = 0;
+    wchar_t *txt = read_text_file(g_remPath);
+    if (!txt) return;
+    for (wchar_t *line = txt; line && *line && g_remN < 32;) {
+        wchar_t *nl = wcschr(line, L'\n');
+        if (nl) *nl = 0;
+        size_t len = wcslen(line);
+        while (len && (line[len - 1] == L'\r' || line[len - 1] == L' ')) line[--len] = 0;
+        while (*line == L' ' || *line == L'\t') line++;
+        Reminder r;
+        memset(&r, 0, sizeof(r));
+        wchar_t *rest = NULL;
+        if (*line == L'*') {
+            r.every = (int)wcstol(line + 1, &rest, 10);
+        } else if (iswdigit(line[0])) {
+            r.hh = (int)wcstol(line, &rest, 10);
+            if (rest && *rest == L':') { r.mm = (int)wcstol(rest + 1, &rest, 10); r.daily = 1; }
+        }
+        if (rest && (r.daily ? (r.hh < 24 && r.mm < 60) : r.every > 0)) {
+            while (*rest == L' ' || *rest == L'\t') rest++;
+            if (*rest) {
+                wcsncpy(r.text, rest, 199);
+                r.lastDay = -1;
+                r.nextAt = g_now + r.every * 60.0;
+                g_rem[g_remN++] = r;
+            }
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    free(txt);
+}
+
+static void remind_open(void)
+{
+    if (GetFileAttributesW(g_remPath) == INVALID_FILE_ATTRIBUTES) remind_write_defaults();
+    ShellExecuteW(NULL, L"open", L"notepad.exe", g_remPath, g_exeDir, SW_SHOWNORMAL);
+}
+
+/* сказать напоминание: питомец будит себя, подпрыгивает, облачко висит дольше */
+static void remind_fire(const wchar_t *text)
+{
+    PetInst *p = NULL;
+    for (int i = 0; i < g_petN && !p; i++)
+        if (!g_pets[i]->fsHidden) p = g_pets[i];
+    if (!p && g_petN) p = g_pets[0];
+    if (!p) return;
+    PetInst *sv = P;
+    P = p;
+    if (P->sleeping) { P->sleeping = 0; P->wakeUntil = g_now + 120; }
+    phrase_show(text);
+    g_bubbleEnd = fmax(g_bubbleEnd, g_now + fmax(10.0, g_cfg.phraseFor * 2.0));
+    g_nextPhrase = fmax(g_nextPhrase, 20.0);
+    pet_jump();
+    P_restore(sv);
+}
+
+static void remind_update(void)
+{
+    if (g_now < g_remCheckAt) return;
+    g_remCheckAt = g_now + 1.0;
+    if (!g_remPath[0]) {
+        swprintf(g_remPath, MAX_PATH, L"%ls\\reminders.txt", g_exeDir);
+        if (GetFileAttributesW(g_remPath) == INVALID_FILE_ATTRIBUTES) remind_write_defaults();
+    }
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (GetFileAttributesExW(g_remPath, GetFileExInfoStandard, &fad) &&
+        (!g_remLoaded || CompareFileTime(&fad.ftLastWriteTime, &g_remTime) != 0)) {
+        g_remTime = fad.ftLastWriteTime;
+        g_remLoaded = 1;
+        remind_load();
+    }
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    for (int i = 0; i < g_remN; i++) {
+        Reminder *r = &g_rem[i];
+        if (r->daily) {
+            if (st.wHour == r->hh && st.wMinute == r->mm && r->lastDay != st.wDay) {
+                r->lastDay = st.wDay;
+                remind_fire(r->text);
+            }
+        } else if (g_now >= r->nextAt) {
+            r->nextAt = g_now + r->every * 60.0;
+            if (night_state() != 2) remind_fire(r->text);   /* ночью «попей воды» не нужно */
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Мячик: прыгает по панели задач, питомцы гоняются и пинают его       */
+/* ------------------------------------------------------------------ */
+
+static struct {
+    int active, reg;
+    HWND hwnd;
+    LayerSurf surf;
+    double x, y, vx, vy, rot, r, t0, kickAt;
+} g_ball;
+
+static LRESULT CALLBACK ball_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_PAINT) { ValidateRect(hwnd, NULL); return 0; }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void ball_free(void)
+{
+    if (g_ball.hwnd) { DestroyWindow(g_ball.hwnd); g_ball.hwnd = NULL; }
+    lsurf_free(&g_ball.surf);
+    g_ball.active = 0;
+}
+
+static void ball_throw(void)
+{
+    if (!g_ball.active) {
+        if (!g_ball.reg) {
+            WNDCLASSW wc;
+            ZeroMemory(&wc, sizeof(wc));
+            wc.lpfnWndProc = ball_proc;
+            wc.hInstance = g_inst;
+            wc.lpszClassName = L"MiniPetsBall";
+            if (!RegisterClassW(&wc)) return;
+            g_ball.reg = 1;
+        }
+        g_ball.r = clampd(g_cfg.size * 0.16, 11.0, 40.0);
+        int pad = (int)(g_ball.r * 2 + 6);
+        g_ball.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
+                                      WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+                                      L"MiniPetsBall", L"MiniPets", WS_POPUP, 0, 0, pad, pad,
+                                      NULL, NULL, g_inst, NULL);
+        if (!g_ball.hwnd) return;
+        ShowWindow(g_ball.hwnd, SW_SHOWNOACTIVATE);
+        g_ball.active = 1;
+    }
+    for (int i = 0; i < g_petN; i++)               /* мячик будит всех поиграть */
+        if (g_pets[i]->sleeping) { g_pets[i]->sleeping = 0; g_pets[i]->wakeUntil = g_now + 300; }
+    double s = g_cfg.size;
+    g_ball.x = g_pet.x;
+    g_ball.y = g_pet.y - s * 0.7;
+    g_ball.vx = (g_pet.facing ? g_pet.facing : 1) * (380 + frand() * 320);
+    g_ball.vy = -700 - frand() * 250;
+    g_ball.t0 = g_now;
+    g_ball.kickAt = g_now;
+    if (!g_bubbleOn) { phrase_show(T(S_PH_BALL)); phrase_next_timer(); }
+}
+
+static void ball_tick(double dt)
+{
+    if (!g_ball.active) return;
+    double life = g_now - g_ball.t0;
+    if (life > 60.0) { ball_free(); return; }          /* наигрались */
+    double r = g_ball.r;
+    int m = mon_at(g_ball.x, g_ball.y);
+    RECT wa = g_mons[m].work;
+    double floorY = wa.bottom - r;
+    g_ball.vy += 1600.0 * dt;
+    g_ball.x += g_ball.vx * dt;
+    g_ball.y += g_ball.vy * dt;
+    if (g_ball.y >= floorY) {
+        g_ball.y = floorY;
+        if (g_ball.vy > 0) g_ball.vy = g_ball.vy > 90 ? -g_ball.vy * 0.58 : 0;
+        g_ball.vx -= g_ball.vx * 1.1 * dt;              /* катится и тормозит */
+    }
+    if (g_ball.x < wa.left + r) { g_ball.x = wa.left + r; g_ball.vx = fabs(g_ball.vx) * 0.7; }
+    if (g_ball.x > wa.right - r) { g_ball.x = wa.right - r; g_ball.vx = -fabs(g_ball.vx) * 0.7; }
+    if (g_ball.y < wa.top + r) { g_ball.y = wa.top + r; g_ball.vy = fabs(g_ball.vy) * 0.5; }
+    g_ball.rot += g_ball.vx * dt / r;
+
+    /* питомцы бегут к мячику и пинают его */
+    for (int i = 0; i < g_petN; i++) {
+        PetInst *p = g_pets[i];
+        if (p->sleeping || p->fsHidden || p->pet.dragging || p->pet.paused || p->pet.talk ||
+            p->patting || p->eatUntil > g_now || !p->pet.onGround || p->pet.stun > 0) continue;
+        double dx = g_ball.x - p->pet.x, sz = p->cfg.size;
+        if (fabs(dx) > sz * 0.32) {
+            p->pet.mode = MODE_WALK;
+            p->pet.dir = dx > 0 ? 1 : -1;
+            p->pet.modeTimer = 0.4;
+        } else if (floorY - g_ball.y < sz * 0.6 && g_now - g_ball.kickAt > 0.35) {
+            int d = fabs(dx) > 2 ? (dx > 0 ? 1 : -1) : (p->pet.facing ? p->pet.facing : 1);
+            g_ball.vx = d * (420 + frand() * 380);
+            g_ball.vy = -(300 + frand() * 500);
+            g_ball.kickAt = g_now;
+            p->pet.facing = d;
+            p->pet.mode = MODE_IDLE;
+            p->pet.modeTimer = 0.3;
+            if (frand() < 0.25) p->pet.crouch = 0.1;
+            if (!p->bubbleOn && frand() < 0.12) {
+                PetInst *sv = P;
+                P = p;
+                phrase_show(T(S_PH_KICK));
+                phrase_next_timer();
+                P_restore(sv);
+            }
+        }
+    }
+
+    /* рисуем: красный мяч с белой полосой, которая крутится, и бликом */
+    int pad = (int)(r * 2 + 6);
+    if (!lsurf_reserve(&g_ball.surf, pad, pad)) return;
+    Bitmap32 b = lsurf_bitmap(&g_ball.surf);
+    double c = pad / 2.0;
+    fill_circle(&b, c, c, r, 232, 72, 80, 1.0);
+    double ux = cos(g_ball.rot), uy = sin(g_ball.rot);
+    for (int k = -4; k <= 4; k++) {
+        double off = k * r / 5.0;
+        double px2 = c + ux * off, py2 = c + uy * off;
+        if (hypot(px2 - c, py2 - c) < r - r * 0.16) fill_circle(&b, px2, py2, r * 0.16, 255, 255, 255, 1.0);
+    }
+    fill_circle(&b, c - r * 0.35, c - r * 0.38, r * 0.28, 255, 255, 255, 0.35);
+    int alpha = life > 59.5 ? (int)(255 * (60.0 - life) / 0.5) : 255;
+    lsurf_upload(&g_ball.surf, g_ball.hwnd, (int)(g_ball.x - c), (int)(g_ball.y - c), alpha);
+}
+
 static void handle_command(int id)
 {
     switch (id) {
@@ -5352,6 +5626,8 @@ static void handle_command(int id)
     case IDM_MYPETS:   settings_open(TAB_PETS); break;
     case IDM_WORDS:    open_words(); break;
     case IDM_SAY:      phrase_random(); break;
+    case IDM_REMIND:   remind_open(); break;
+    case IDM_BALL:     ball_throw(); break;
     case IDM_FEED: {
         /* открывается окно выбора печеньки; если не открылось — запасная реакция */
         if (!ckpk_open()) {
@@ -5505,7 +5781,7 @@ static void pet_cursor(double dt)
     int fresh = P->curX != 0 || P->curY != 0;
     P->curX = c.x;
     P->curY = c.y;
-    if (!fresh || !g_pet.onGround || g_pet.dragging || g_pet.paused || g_pet.talk || g_pet.stun > 0) return;
+    if (!fresh || !g_pet.onGround || g_pet.dragging || g_pet.paused || g_pet.talk || g_pet.stun > 0 || P->sleeping) return;
     double dx = c.x - g_pet.x, dy = c.y - g_pet.y;
     double dist = hypot(dx, dy), sz = g_cfg.size;
     if (dist < sz * 0.9 && hypot(vx, vy) > 2600 && g_now - P->scareAt > 4.0) {
@@ -5554,8 +5830,25 @@ static void pet_cursor(double dt)
     }
 }
 
+static void pet_sleep_update(void)
+{
+    int ns = night_state();
+    int want = ns == 2 && g_now > P->wakeUntil && g_pet.onGround && !g_pet.dragging && !g_pet.talk;
+    if (want == P->sleeping || (!want && ns == 2)) return;   /* ночью не будим сами — только клик */
+    P->sleeping = want;
+    if (want) {
+        g_pet.mode = MODE_IDLE;
+        phrase_show(T(S_PH_ZZZ));
+    } else {
+        phrase_show(T(S_PH_MORNING));
+        pet_jump();
+    }
+    phrase_next_timer();
+}
+
 static void pet_update(double dt)
 {
+    pet_sleep_update();
     if (P->patting && g_now >= P->patEnd) P->patting = 0;
     if (g_bubbleOn) {
         if (g_bubbleHideAt < 0 && g_now >= g_bubbleEnd) g_bubbleHideAt = g_now;
@@ -5647,6 +5940,8 @@ static void tick(void)
     }
     pets_collide(dt);
     cookie_tick();
+    ball_tick(dt);
+    remind_update();
     react_update();
     fullscreen_update();
     for (int i = 0; i < g_petN; i++) {

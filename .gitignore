@@ -16,3 +16,5 @@ old/
 
 # rust
 rust/target/
+
+reminders.txt
